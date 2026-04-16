@@ -1,54 +1,74 @@
 services:
+  # ── PostgreSQL database ───────────────────────
   postgres:
-    image: postgres:latest
-    container_name: postgres_db
-    restart: unless-stopped
+    image: postgres:16-alpine
+    ports:
+      - "5432:5432"
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
     volumes:
-      - pgdb-data:/var/lib/postgresql
-    ports:
-      - "5432:5432"
-    networks:
-      - db_network
+      - postgres_data:/var/lib/postgresql/data   # persist data between restarts
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
-  app:
-    build: .
-    depends_on:
-      - postgres
-    environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
-    ports:
-      - "8000:8000"
-    networks:
-    - db_network
-
+  # ── PgAdmin (database GUI) ────────────────────
   pgadmin:
     image: dpage/pgadmin4:latest
-    container_name: pgadmin
-    restart: unless-stopped
-    environment:
-      PGADMIN_DEFAULT_EMAIL: admin@admin.com
-      PGADMIN_DEFAULT_PASSWORD: admin
-      PGADMIN_CONFIG_SERVER_MODE: 'False'
-      PGADMIN_CONFIG_MASTER_PASSWORD_REQUIRED: 'False'
-    volumes:
-      - pgadmin-data:/var/lib/pgadmin
     ports:
-      - "5050:80"
-    networks:
-      - db_network
+      - "5050:80"                                # visit http://localhost:5050
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD}
+    volumes:
+      - pgadmin_data:/var/lib/pgadmin            # persist pgadmin settings
     depends_on:
-      - postgres
+      postgres:
+        condition: service_healthy               # waits for postgres to be ready
+    restart: unless-stopped
 
+  # ── Production build ──────────────────────────
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runner
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+      - DATABASE_URL=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+    depends_on:
+      postgres:
+        condition: service_healthy               # waits for postgres to be ready
+    restart: unless-stopped
+
+  # ── Development with hot-reload ───────────────
+  app-dev:
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+    ports:
+      - "3001:3000"
+    volumes:
+      - .:/app
+      - /app/node_modules
+      - /app/.next
+    environment:
+      - NODE_ENV=development
+      - DATABASE_URL=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    profiles:
+      - dev
+
+# ── Named volumes (managed by Docker) ────────────
 volumes:
-  pgdb-data:
-    external: true
-  pgadmin-data:
-    external: true
-
-networks:
-  db_network:
-    driver: bridge
+  postgres_data:
+  pgadmin_data:
